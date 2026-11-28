@@ -10,6 +10,11 @@ original SemVer scheme, before this switch; every version from `v2026.9.0` onwar
 
 ## [Unreleased]
 
+### Changed
+
+- The pinned Rust toolchain moved from 1.100.0 to 1.100.1 (`rust-toolchain.toml` and the
+  `Dockerfile` builder image). No behavior change.
+
 ## [2026.11.0] - 2026-11-13
 
 ### Added
