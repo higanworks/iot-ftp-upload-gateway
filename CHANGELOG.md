@@ -10,6 +10,8 @@ original SemVer scheme, before this switch; every version from `v2026.9.0` onwar
 
 ## [Unreleased]
 
+## [2026.11.1] - 2026-11-28
+
 ### Added
 
 - `timeouts.shutdown_timeout_secs` / `GATEWAY_SHUTDOWN_TIMEOUT_SECS` (default `30`) sets how long
@@ -25,7 +27,6 @@ original SemVer scheme, before this switch; every version from `v2026.9.0` onwar
 - `samples/docker-compose.transfer-family.yml` and the README's EC2 example set
   `stop_grace_period: 45s`. Docker's default stop timeout is 10s, which killed the gateway before
   the 30s drain could finish; keep it above `shutdown_timeout_secs`.
-
 - The pinned Rust toolchain moved from 1.100.0 to 1.100.1 (`rust-toolchain.toml` and the
   `Dockerfile` builder image). No behavior change.
 
@@ -290,7 +291,8 @@ original SemVer scheme, before this switch; every version from `v2026.9.0` onwar
 - Docker multi-stage build (`rust:bookworm` -> `distroless/cc`) and a `docker-compose.yml` local
   test environment with real FTP backends.
 
-[Unreleased]: https://github.com/higanworks/iot-ftp-upload-gateway/compare/v2026.11.0...HEAD
+[Unreleased]: https://github.com/higanworks/iot-ftp-upload-gateway/compare/v2026.11.1...HEAD
+[2026.11.1]: https://github.com/higanworks/iot-ftp-upload-gateway/compare/v2026.11.0...v2026.11.1
 [2026.11.0]: https://github.com/higanworks/iot-ftp-upload-gateway/compare/v2026.10.4...v2026.11.0
 [2026.10.4]: https://github.com/higanworks/iot-ftp-upload-gateway/compare/v2026.10.3...v2026.10.4
 [2026.10.3]: https://github.com/higanworks/iot-ftp-upload-gateway/compare/v2026.10.2...v2026.10.3
