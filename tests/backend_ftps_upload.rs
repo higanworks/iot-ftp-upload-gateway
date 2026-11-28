@@ -185,6 +185,7 @@ async fn spawn_session(
             DnsCache::new(),
             Some(connector),
             None,
+            tokio::sync::watch::channel(false).1,
         )
         .await
         .unwrap();
@@ -235,6 +236,7 @@ async fn spawn_gateway(
                     dns_cache,
                     Some(connector),
                     None,
+                    tokio::sync::watch::channel(false).1,
                 )
                 .await;
             });

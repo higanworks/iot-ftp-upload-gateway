@@ -133,6 +133,7 @@ async fn spawn_session(backend: SocketAddr, connector: BackendTlsConnector) -> S
             DnsCache::new(),
             Some(connector),
             None,
+            tokio::sync::watch::channel(false).1,
         )
         .await
         .unwrap();

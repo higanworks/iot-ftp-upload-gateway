@@ -71,6 +71,9 @@ backends:
 timeouts:
   connection_timeout_secs: 10
   idle_timeout_secs: 300
+  # After SIGTERM/SIGINT, how long to let in-flight transfers finish before exiting. Keep the
+  # container's stop grace period (Docker Compose `stop_grace_period`) above this.
+  shutdown_timeout_secs: 30
 
 limits:
   # Only accept a client's data connection from the same IP address as its control connection

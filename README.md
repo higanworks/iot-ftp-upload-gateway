@@ -168,6 +168,7 @@ config file and overridden per-environment via env vars.
 | Control connection idle timeout (secs) | `timeouts.idle_timeout_secs` | `GATEWAY_IDLE_TIMEOUT_SECS` | `300` |
 | Backend command response timeout (secs) | `timeouts.command_timeout_secs` | `GATEWAY_COMMAND_TIMEOUT_SECS` | `30` |
 | Data connection idle timeout (secs) | `timeouts.data_idle_timeout_secs` | `GATEWAY_DATA_IDLE_TIMEOUT_SECS` | `60` |
+| Shutdown drain timeout (secs) | `timeouts.shutdown_timeout_secs` | `GATEWAY_SHUTDOWN_TIMEOUT_SECS` | `30` |
 | Max control-line length (bytes) | `limits.max_command_line_bytes` | `GATEWAY_MAX_COMMAND_LINE_BYTES` | `4096` |
 | Max concurrent connections per client IP | `limits.max_connections_per_ip` | `GATEWAY_MAX_CONNECTIONS_PER_IP` | `10` (`0` disables) |
 | Require data connection from the control connection's IP | `limits.require_data_ip_match` | `GATEWAY_REQUIRE_DATA_IP_MATCH` (`true` / `false`) | `true` |
@@ -594,9 +595,22 @@ backend it should have landed on (round-robin, including the wraparound) to conf
 integrity and correct backend selection — see
 [`scripts/docker-compose-integration-test.sh`](scripts/docker-compose-integration-test.sh).
 
-Graceful shutdown: the gateway stops accepting new connections on SIGTERM/SIGINT, waits (up to
-30s) for in-flight sessions to finish on their own, then exits — compatible with `docker stop`
-and ECS task termination.
+Graceful shutdown is the default behavior. On SIGTERM/SIGINT the gateway closes its listening
+socket (new connections are refused at once, so devices retry), ends every idle session with
+`421 Service shutting down`, lets sessions that are in the middle of a command — an upload, for
+instance — finish it before closing them the same way, and exits once all are gone. Sessions
+still running after `timeouts.shutdown_timeout_secs` (default 30s) are cut off. This fits
+`docker stop`, `docker compose up -d` replacing a container, and ECS task termination.
+
+Docker sends SIGKILL once its stop timeout runs out, which is **10 seconds by default** — well
+below the drain timeout. Set `stop_grace_period` in Compose above `shutdown_timeout_secs`
+(the samples use `45s`), or uploads still running at 10s are killed instead of drained.
+
+**Upgrading by changing the image tag.** Edit the `image:` tag in the compose file and run
+`docker compose up -d`. Compose stops the old container (SIGTERM, drain, up to
+`stop_grace_period`), then starts the new one; the control port is unavailable between the two,
+and devices whose session was closed with `421` reconnect and retry. With several instances
+behind DNS round-robin, upgrade them one at a time.
 
 ### Production deployment on EC2 (host networking)
 
@@ -611,6 +625,7 @@ services:
   gateway:
     image: ghcr.io/higanworks/iot-ftp-upload-gateway:latest # pin a version tag in production
     network_mode: host
+    stop_grace_period: 45s # above GATEWAY_SHUTDOWN_TIMEOUT_SECS (default 30), see Graceful shutdown
     environment:
       GATEWAY_BACKENDS: "ftp01:21,ftp02:21"
       GATEWAY_PASSIVE_ADDRESS: "<EC2 instance address>"

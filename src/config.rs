@@ -305,6 +305,10 @@ pub struct TimeoutConfig {
     /// considered stalled. This is inactivity-based, not a cap on total transfer time, so a
     /// slow-but-active upload over a mobile network is never penalized.
     pub data_idle_timeout_secs: u64,
+    /// How long to wait for in-flight sessions to finish after SIGTERM/SIGINT before exiting
+    /// regardless. Keep the container's stop grace period (`stop_grace_period` in Docker
+    /// Compose) above this, or Docker kills the process first.
+    pub shutdown_timeout_secs: u64,
 }
 
 impl Default for TimeoutConfig {
@@ -314,6 +318,7 @@ impl Default for TimeoutConfig {
             idle_timeout_secs: 300,
             command_timeout_secs: 30,
             data_idle_timeout_secs: 60,
+            shutdown_timeout_secs: 30,
         }
     }
 }
@@ -473,6 +478,10 @@ impl Config {
             self.timeouts.data_idle_timeout_secs = v
                 .parse()
                 .context("invalid GATEWAY_DATA_IDLE_TIMEOUT_SECS")?;
+        }
+        if let Some(v) = env_var("GATEWAY_SHUTDOWN_TIMEOUT_SECS")? {
+            self.timeouts.shutdown_timeout_secs =
+                v.parse().context("invalid GATEWAY_SHUTDOWN_TIMEOUT_SECS")?;
         }
         if let Some(v) = env_var("GATEWAY_MAX_COMMAND_LINE_BYTES")? {
             self.limits.max_command_line_bytes = v
@@ -815,6 +824,16 @@ mod tests {
                 .unwrap();
         assert!(!config.limits.backend_pasv_fallback_to_control_ip);
         assert!(config.limits.require_data_ip_match);
+    }
+
+    #[test]
+    fn shutdown_timeout_defaults_to_30_secs_and_can_be_set() {
+        assert_eq!(Config::default().timeouts.shutdown_timeout_secs, 30);
+        let config: Config =
+            serde_yaml::from_str("timeouts:\n  shutdown_timeout_secs: 90\n").unwrap();
+        assert_eq!(config.timeouts.shutdown_timeout_secs, 90);
+        // Other timeouts keep their defaults when only this one is given.
+        assert_eq!(config.timeouts.idle_timeout_secs, 300);
     }
 
     #[test]
