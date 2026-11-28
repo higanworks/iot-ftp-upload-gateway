@@ -228,6 +228,28 @@ pub async fn spawn_session_with_limits(
     limits: LimitsConfig,
     port_manager: PortManager,
 ) -> (SocketAddr, JoinHandle<anyhow::Result<()>>) {
+    // The sender is dropped right away, which the session treats as "no shutdown will come".
+    spawn_session_with_shutdown(
+        backend_config,
+        passive_config,
+        timeouts,
+        limits,
+        port_manager,
+        tokio::sync::watch::channel(false).1,
+    )
+    .await
+}
+
+/// Like `spawn_session_with_limits`, but with the shutdown signal a test controls: sending
+/// `true` on the matching `watch::Sender` is what `listener::run` does on SIGTERM/SIGINT.
+pub async fn spawn_session_with_shutdown(
+    backend_config: BackendConfig,
+    passive_config: PassiveConfig,
+    timeouts: TimeoutConfig,
+    limits: LimitsConfig,
+    port_manager: PortManager,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) -> (SocketAddr, JoinHandle<anyhow::Result<()>>) {
     let gateway_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gateway_addr = gateway_listener.local_addr().unwrap();
 
@@ -246,6 +268,7 @@ pub async fn spawn_session_with_limits(
             DnsCache::new(),
             None,
             None,
+            shutdown,
         )
         .await
     });

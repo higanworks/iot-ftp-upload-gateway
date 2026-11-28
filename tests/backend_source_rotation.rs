@@ -153,6 +153,7 @@ async fn spawn_gateway(
                     dns_cache,
                     None,
                     Some(rotator),
+                    tokio::sync::watch::channel(false).1,
                 )
                 .await;
             });

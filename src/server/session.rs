@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 
 use crate::backend;
 use crate::backend::dns_cache::DnsCache;
@@ -92,6 +93,15 @@ macro_rules! backend_io {
     };
 }
 
+/// Resolves once the gateway has started shutting down. If the sending side is gone without
+/// ever signalling (as in tests that don't exercise shutdown), it never resolves.
+async fn shutdown_requested(shutdown: &mut watch::Receiver<bool>) {
+    let sender_gone = shutdown.wait_for(|requested| *requested).await.is_err();
+    if sender_gone {
+        std::future::pending::<()>().await;
+    }
+}
+
 /// Reads one line, capping the number of bytes consumed to `max_bytes` (PROJECT_SECURITY.md
 /// section 4/6): without this, a peer that never sends `\n` could make the gateway buffer an
 /// unbounded amount of memory for a single line. If the cap is hit before a `\n` is found, this
@@ -147,7 +157,7 @@ where
 #[allow(clippy::too_many_arguments)]
 #[tracing::instrument(
     name = "session",
-    skip(client, peer_addr, backend_config, passive_config, timeouts, limits, port_manager, metrics, dns_cache, backend_tls, source_rotator),
+    skip(client, peer_addr, backend_config, passive_config, timeouts, limits, port_manager, metrics, dns_cache, backend_tls, source_rotator, shutdown),
     fields(
         session_id = session_id,
         client_ip = %peer_addr.ip(),
@@ -169,6 +179,7 @@ pub async fn handle(
     dns_cache: DnsCache,
     backend_tls: Option<BackendTlsConnector>,
     source_rotator: Option<SourceRotator>,
+    mut shutdown: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
     tracing::info!("session started");
     let _session_guard = metrics.session_started();
@@ -306,6 +317,14 @@ pub async fn handle(
         line.clear();
         tokio::select! {
             biased;
+
+            // Checked before reading the next command, so a session that is mid-transfer finishes
+            // that command first (it only gets back here afterwards) while an idle one ends now.
+            _ = shutdown_requested(&mut shutdown) => {
+                tracing::info!("gateway is shutting down; closing session");
+                let _ = client_conn.write_all(b"421 Service shutting down, closing control connection\r\n").await;
+                break;
+            }
 
             control_result = read_line_bounded(&mut client_conn, &mut line, max_command_line_bytes) => {
                 let bytes_read = match control_result {

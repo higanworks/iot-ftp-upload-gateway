@@ -10,7 +10,21 @@ original SemVer scheme, before this switch; every version from `v2026.9.0` onwar
 
 ## [Unreleased]
 
+### Added
+
+- `timeouts.shutdown_timeout_secs` / `GATEWAY_SHUTDOWN_TIMEOUT_SECS` (default `30`) sets how long
+  the gateway drains in-flight sessions after SIGTERM/SIGINT; it was a fixed 30s.
+
 ### Changed
+
+- Graceful shutdown now suits replacing the container with `docker compose up -d`: the listening
+  socket is closed as soon as the signal arrives (new connections are refused instead of waiting
+  in the backlog until the process exits), and idle sessions are ended at once with
+  `421 Service shutting down` instead of holding up the drain until its timeout. A session in the
+  middle of a command, such as an upload, still finishes it first.
+- `samples/docker-compose.transfer-family.yml` and the README's EC2 example set
+  `stop_grace_period: 45s`. Docker's default stop timeout is 10s, which killed the gateway before
+  the 30s drain could finish; keep it above `shutdown_timeout_secs`.
 
 - The pinned Rust toolchain moved from 1.100.0 to 1.100.1 (`rust-toolchain.toml` and the
   `Dockerfile` builder image). No behavior change.

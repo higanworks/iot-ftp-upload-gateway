@@ -68,6 +68,7 @@ async fn spawn_session(
             DnsCache::new(),
             None,
             None,
+            tokio::sync::watch::channel(false).1,
         )
         .await
     });

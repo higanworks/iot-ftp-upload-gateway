@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use crate::backend::dns_cache::DnsCache;
@@ -18,10 +19,6 @@ use crate::shutdown;
 
 use super::ip_limiter::IpConnectionLimiter;
 use super::{metrics_server, session};
-
-/// How long to wait for in-flight sessions to finish on their own after a shutdown
-/// signal is received, before exiting regardless of what is still running.
-const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Assigns each session a unique, human-readable id (independent of the client's ephemeral
 /// source port) so every log line for one client connection can be grouped together, including
@@ -55,6 +52,9 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     };
     let metrics = Metrics::new();
     let mut sessions = JoinSet::new();
+    // Flips to `true` once a shutdown signal arrives; sessions watch it so idle ones can end
+    // right away while ones mid-transfer finish first.
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
     if let Some(metrics_port) = config.metrics.port {
         let metrics_addr = SocketAddr::new(config.metrics.address, metrics_port);
@@ -111,6 +111,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
                 let dns_cache = dns_cache.clone();
                 let backend_tls = backend_tls.clone();
                 let source_rotator = source_rotator.clone();
+                let shutdown_rx = shutdown_rx.clone();
 
                 sessions.spawn(async move {
                     // Held for the whole session so its slot in `ip_limiter` is released
@@ -129,6 +130,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
                         dns_cache,
                         backend_tls,
                         source_rotator,
+                        shutdown_rx,
                     )
                     .await
                     {
@@ -139,10 +141,22 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         }
     }
 
+    // Close the listening socket now rather than at the end of the drain: new connection
+    // attempts are refused immediately (so clients retry) instead of waiting in the backlog
+    // until the process exits and resets them, and a replacement container using host
+    // networking can bind the port as soon as this one is gone.
+    drop(listener);
+    shutdown_tx.send_replace(true);
+
+    let drain_timeout = Duration::from_secs(config.timeouts.shutdown_timeout_secs);
     let active_sessions = sessions.len();
     if active_sessions > 0 {
-        tracing::info!(active_sessions, "draining active sessions");
-        let drained = tokio::time::timeout(SHUTDOWN_DRAIN_TIMEOUT, async {
+        tracing::info!(
+            active_sessions,
+            drain_timeout_secs = config.timeouts.shutdown_timeout_secs,
+            "draining active sessions"
+        );
+        let drained = tokio::time::timeout(drain_timeout, async {
             while sessions.join_next().await.is_some() {}
         })
         .await

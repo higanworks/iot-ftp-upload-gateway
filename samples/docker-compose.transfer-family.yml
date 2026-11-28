@@ -27,6 +27,12 @@ services:
     network_mode: host
     restart: unless-stopped
 
+    # On `docker compose up -d` with a new image tag (and on `docker stop`) the gateway drains:
+    # idle sessions end at once, uploads in progress get up to GATEWAY_SHUTDOWN_TIMEOUT_SECS
+    # (default 30) to finish. Docker's own stop timeout is 10s, so keep this above that value or
+    # Docker kills the gateway first.
+    stop_grace_period: 45s
+
     # The image runs as a non-root user by default, which cannot bind port 21 (a privileged
     # port; with host networking the container cannot lower the limit via sysctl either). Run
     # as root so the gateway can listen on the standard FTP port. To avoid root, remove this,
