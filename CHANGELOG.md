@@ -10,6 +10,14 @@ original SemVer scheme, before this switch; every version from `v2026.9.0` onwar
 
 ## [Unreleased]
 
+### Fixed
+
+- The `Dockerfile` builder image is back on `rust:1.100.0-bookworm`. The official `rust` image has
+  no `1.100.1` tag yet, so the image build of v2026.11.1 failed with "not found" and no
+  `2026.11.1` image was published. `rust-toolchain.toml` stays on 1.100.1 (the `Dockerfile` does
+  not copy it, so the image is built with the toolchain of its base image); move the `Dockerfile`
+  forward once the official `1.100.1` image exists.
+
 ## [2026.11.1] - 2026-11-28
 
 ### Added
