@@ -12,15 +12,8 @@ original SemVer scheme, before this switch; every version from `v2026.9.0` onwar
 
 ## [2026.11.2] - 2026-11-30
 
-### Fixed
-
-- The `Dockerfile` builder image is back on `rust:1.100.0-bookworm`. The official `rust` image has
-  no `1.100.1` tag yet, so the image build of v2026.11.1 failed with "not found" and no
-  `2026.11.1` image was published. `rust-toolchain.toml` stays on 1.100.1 (the `Dockerfile` does
-  not copy it, so the image is built with the toolchain of its base image); move the `Dockerfile`
-  forward once the official `1.100.1` image exists.
-
-## [2026.11.1] - 2026-11-28
+v2026.11.1 was never released: its image build failed (see the Rust toolchain entry below) and
+its tag was removed. Its changes are part of this release.
 
 ### Added
 
@@ -37,8 +30,11 @@ original SemVer scheme, before this switch; every version from `v2026.9.0` onwar
 - `samples/docker-compose.transfer-family.yml` and the README's EC2 example set
   `stop_grace_period: 45s`. Docker's default stop timeout is 10s, which killed the gateway before
   the 30s drain could finish; keep it above `shutdown_timeout_secs`.
-- The pinned Rust toolchain moved from 1.100.0 to 1.100.1 (`rust-toolchain.toml` and the
-  `Dockerfile` builder image). No behavior change.
+- The pinned Rust toolchain in `rust-toolchain.toml` moved from 1.100.0 to 1.100.1. The
+  `Dockerfile` builder image stays on `rust:1.100.0-bookworm`, because the official `rust` image
+  has no `1.100.1` tag yet (building from it failed with "not found"); it is not affected by
+  `rust-toolchain.toml`, which the `Dockerfile` does not copy. Move the `Dockerfile` forward once
+  the official `1.100.1` image exists. No behavior change.
 
 ## [2026.11.0] - 2026-11-13
 
@@ -302,8 +298,7 @@ original SemVer scheme, before this switch; every version from `v2026.9.0` onwar
   test environment with real FTP backends.
 
 [Unreleased]: https://github.com/higanworks/iot-ftp-upload-gateway/compare/v2026.11.2...HEAD
-[2026.11.2]: https://github.com/higanworks/iot-ftp-upload-gateway/compare/v2026.11.1...v2026.11.2
-[2026.11.1]: https://github.com/higanworks/iot-ftp-upload-gateway/compare/v2026.11.0...v2026.11.1
+[2026.11.2]: https://github.com/higanworks/iot-ftp-upload-gateway/compare/v2026.11.0...v2026.11.2
 [2026.11.0]: https://github.com/higanworks/iot-ftp-upload-gateway/compare/v2026.10.4...v2026.11.0
 [2026.10.4]: https://github.com/higanworks/iot-ftp-upload-gateway/compare/v2026.10.3...v2026.10.4
 [2026.10.3]: https://github.com/higanworks/iot-ftp-upload-gateway/compare/v2026.10.2...v2026.10.3
