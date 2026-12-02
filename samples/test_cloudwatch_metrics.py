@@ -77,15 +77,17 @@ class ParseTests(unittest.TestCase):
 
 
 class RealGatewayOutputTests(unittest.TestCase):
-    """The fixture is a real `/metrics` scrape from a v2026.10.1 gateway with source rotation on."""
+    """The fixture is a real `/metrics` scrape from a v2026.10.1 gateway with source rotation on,
+    with the client-disconnect series added by hand in the gateway's own output format."""
 
     def setUp(self):
         with open(os.path.join(TESTDATA, "gateway_metrics_rotation_on.txt")) as f:
             self.samples = cw.parse_prometheus_text(f.read())
 
     def test_every_series_parses(self):
-        # 15 plain series plus the per-source `unhealthy` gauge.
-        self.assertEqual(len(self.samples), 16)
+        # 16 plain series, the two `side`-labeled upload data errors, and the per-source
+        # `unhealthy` gauge.
+        self.assertEqual(len(self.samples), 19)
 
     def test_every_gateway_metric_has_a_unit(self):
         unitless = [s.name for s in self.samples if s.name not in cw.METRIC_UNITS]
@@ -97,6 +99,15 @@ class RealGatewayOutputTests(unittest.TestCase):
         self.assertEqual(unhealthy["MetricName"], "ftp_gateway_backend_source_unhealthy")
         self.assertEqual(unhealthy["Dimensions"], [{"Name": "source", "Value": "127.0.0.1"}])
         self.assertEqual(unhealthy["Unit"], "Count")
+
+    def test_upload_data_errors_become_one_metric_per_side(self):
+        data = cw.to_metric_data(self.samples, [])
+        errors = [d for d in data if d["MetricName"] == "ftp_gateway_upload_data_errors_total"]
+        self.assertEqual(
+            [d["Dimensions"] for d in errors],
+            [[{"Name": "side", "Value": "client"}], [{"Name": "side", "Value": "backend"}]],
+        )
+        self.assertEqual({d["Unit"] for d in errors}, {"Count"})
 
     def test_no_metric_name_carries_label_syntax(self):
         for datum in cw.to_metric_data(self.samples, []):

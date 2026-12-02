@@ -42,6 +42,9 @@ METRIC_UNITS = {
     "ftp_gateway_data_connections_rejected_total": "Count",
     "ftp_gateway_backend_timeouts_total": "Count",
     "ftp_gateway_session_idle_timeouts_total": "Count",
+    "ftp_gateway_client_disconnects_total": "Count",
+    # Labeled by `side` ("client" or "backend"): which end of the transfer the error came from.
+    "ftp_gateway_upload_data_errors_total": "Count",
     # Only present when the gateway's backend source rotation is on; labeled by source (and,
     # except for `unhealthy`, by backend).
     "ftp_gateway_backend_source_unhealthy": "Count",

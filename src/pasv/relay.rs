@@ -224,17 +224,73 @@ pub async fn relay_bidirectional(
     client_data: &mut TcpStream,
     backend_data: &mut BackendStream,
     idle_timeout: Duration,
-) -> io::Result<(u64, u64)> {
+) -> Result<(u64, u64), RelayError> {
     let (mut client_read, mut client_write) = client_data.split();
     // A TLS stream can't be `split()` by reference like a TcpStream; `tokio::io::split` works
     // for both variants of `BackendStream`.
     let (mut backend_read, mut backend_write) = tokio::io::split(backend_data);
 
     tokio::try_join!(
-        copy_with_idle_timeout(&mut client_read, &mut backend_write, idle_timeout),
-        copy_with_idle_timeout(&mut backend_read, &mut client_write, idle_timeout),
+        copy_with_idle_timeout(
+            &mut client_read,
+            &mut backend_write,
+            idle_timeout,
+            Side::Client,
+            Side::Backend
+        ),
+        copy_with_idle_timeout(
+            &mut backend_read,
+            &mut client_write,
+            idle_timeout,
+            Side::Backend,
+            Side::Client
+        ),
     )
 }
+
+/// Which end of a relayed data transfer an error came from. A vehicle driving out of coverage
+/// (`Client`) is routine for this gateway's clients; the same error from the `Backend` is ours to
+/// look into -- hence the distinction in the logs and metrics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Client,
+    Backend,
+}
+
+impl Side {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Side::Client => "client",
+            Side::Backend => "backend",
+        }
+    }
+}
+
+/// A failed data relay: the underlying I/O error and the end it came from (reading from or
+/// writing to that end failed, or that end went quiet past the idle timeout).
+#[derive(Debug)]
+pub struct RelayError {
+    pub side: Side,
+    pub source: io::Error,
+}
+
+impl RelayError {
+    pub fn new(side: Side, source: io::Error) -> Self {
+        Self { side, source }
+    }
+
+    pub fn kind(&self) -> io::ErrorKind {
+        self.source.kind()
+    }
+}
+
+impl std::fmt::Display for RelayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.source.fmt(f)
+    }
+}
+
+impl std::error::Error for RelayError {}
 
 /// Size of the buffer used to shuttle bytes between the client and backend data connections.
 /// Larger than a typical default (8 KiB) to cut the number of read/write syscalls per MB
@@ -244,6 +300,9 @@ const RELAY_BUFFER_BYTES: usize = 65536;
 /// Copies from `reader` to `writer` until EOF, shutting down `writer` when the source is
 /// exhausted (preserving TCP half-close: the other direction of the pair keeps running
 /// independently). Returns a `TimedOut` error if no byte is read within `idle_timeout`.
+///
+/// Errors are attributed to `reader_side` when reading (or going quiet) failed and to
+/// `writer_side` when writing or shutting down failed.
 ///
 /// A TLS peer that drops the TCP connection without `close_notify` surfaces as `UnexpectedEof`
 /// on read; that is treated as a plain end-of-stream rather than a failure. Both directions of
@@ -258,7 +317,9 @@ async fn copy_with_idle_timeout<R, W>(
     reader: &mut R,
     writer: &mut W,
     idle_timeout: Duration,
-) -> io::Result<u64>
+    reader_side: Side,
+    writer_side: Side,
+) -> Result<u64, RelayError>
 where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
@@ -275,21 +336,27 @@ where
                 let read = match read_result {
                     Ok(n) => n,
                     Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => 0,
-                    Err(err) => return Err(err),
+                    Err(err) => return Err(RelayError::new(reader_side, err)),
                 };
                 if read == 0 {
-                    writer.shutdown().await?;
+                    writer
+                        .shutdown()
+                        .await
+                        .map_err(|err| RelayError::new(writer_side, err))?;
                     return Ok(total);
                 }
-                writer.write_all(&buf[..read]).await?;
+                writer
+                    .write_all(&buf[..read])
+                    .await
+                    .map_err(|err| RelayError::new(writer_side, err))?;
                 total += read as u64;
                 sleep.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
             }
 
             _ = &mut sleep => {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "data connection idle timeout",
+                return Err(RelayError::new(
+                    reader_side,
+                    io::Error::new(io::ErrorKind::TimedOut, "data connection idle timeout"),
                 ));
             }
         }
@@ -721,5 +788,66 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    /// Both ends connected, the client then dropping the data connection abruptly (RST) mid-way.
+    async fn relay_with_client_reset_after(payload: &[u8]) -> RelayError {
+        let client_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client_addr = client_listener.local_addr().unwrap();
+        let accept_client = tokio::spawn(async move { client_listener.accept().await.unwrap().0 });
+        let mut client_side_b = TcpStream::connect(client_addr).await.unwrap();
+        let mut client_data = accept_client.await.unwrap();
+
+        let backend_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backend_addr = backend_listener.local_addr().unwrap();
+        let accept_backend =
+            tokio::spawn(async move { backend_listener.accept().await.unwrap().0 });
+        let _backend_side_b = TcpStream::connect(backend_addr).await.unwrap();
+        let mut backend_data = BackendStream::Plain(accept_backend.await.unwrap());
+
+        client_side_b.write_all(payload).await.unwrap();
+        // A zero linger makes the drop send RST. The deprecation is about blocking on drop for a
+        // nonzero linger, which does not apply here.
+        #[allow(deprecated)]
+        client_side_b.set_linger(Some(Duration::ZERO)).unwrap();
+        drop(client_side_b);
+
+        relay_bidirectional(&mut client_data, &mut backend_data, Duration::from_secs(5))
+            .await
+            .unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn a_client_that_resets_the_data_connection_is_blamed_on_the_client() {
+        let err = relay_with_client_reset_after(b"partial").await;
+        assert_eq!(err.side, Side::Client);
+        assert_eq!(err.kind(), io::ErrorKind::ConnectionReset);
+    }
+
+    #[tokio::test]
+    async fn going_quiet_is_blamed_on_the_end_being_read() {
+        let (mut quiet, _quiet_peer) = tcp_pair().await;
+        let (mut sink, _sink_peer) = tcp_pair().await;
+        let (mut quiet_read, _) = quiet.split();
+        let (_, mut sink_write) = sink.split();
+        let err = copy_with_idle_timeout(
+            &mut quiet_read,
+            &mut sink_write,
+            Duration::from_millis(50),
+            Side::Backend,
+            Side::Client,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.side, Side::Backend);
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
+
+    async fn tcp_pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accept = tokio::spawn(async move { listener.accept().await.unwrap().0 });
+        let connected = TcpStream::connect(addr).await.unwrap();
+        (accept.await.unwrap(), connected)
     }
 }
