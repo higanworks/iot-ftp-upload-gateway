@@ -10,6 +10,8 @@ original SemVer scheme, before this switch; every version from `v2026.9.0` onwar
 
 ## [Unreleased]
 
+## [2026.12.3] - 2026-12-02
+
 ### Changed
 
 - JSON logs (`GATEWAY_LOG_FORMAT=json`) no longer carry the `spans` array. The gateway has one,
