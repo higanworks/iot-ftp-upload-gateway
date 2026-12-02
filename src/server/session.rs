@@ -15,7 +15,9 @@ use crate::config::{BackendConfig, LimitsConfig, PassiveConfig, TimeoutConfig};
 use crate::metrics::Metrics;
 use crate::pasv::port_manager::{PasvPortGuard, PortManager};
 use crate::pasv::relay;
-use crate::protocol::command::{FtpCommand, escape_control_chars, has_embedded_line_break};
+use crate::protocol::command::{
+    ClientPath, FtpCommand, escape_control_chars, has_embedded_line_break,
+};
 use crate::protocol::reply;
 
 /// A data connection ready to relay: the client's side has connected to the Gateway's PASV
@@ -264,6 +266,8 @@ pub async fn handle(
     let mut client_conn = BufReader::new(client);
     let mut backend_conn = BufReader::new(BackendStream::Plain(backend_stream));
     let mut active_pasv: Option<PasvPortGuard> = None;
+    // Client-side working directory, tracked only so uploads can be logged with their full path.
+    let mut client_path = ClientPath::default();
 
     // Relay the backend's initial banner to the client as-is.
     let mut line = String::new();
@@ -423,7 +427,7 @@ pub async fn handle(
                     // control-line reader already stops there), which would otherwise be written
                     // verbatim into human-readable text logs (PROJECT_SECURITY.md section 11).
                     // The real `filename` is still forwarded to the backend untouched below.
-                    let filename_log = escape_control_chars(&filename);
+                    let filename_log = escape_control_chars(&client_path.resolve(&filename)).into_owned();
                     let port = guard.port();
 
                     // The client is expected to have already connected to the PASV port (or to
@@ -674,6 +678,13 @@ pub async fn handle(
                     break;
                 }
                 client_io!(client_conn.write_all(backend_reply.as_bytes()).await);
+
+                // Only a CWD the backend accepted moves the logged directory.
+                if let FtpCommand::Cwd(target) = &command
+                    && backend_reply.starts_with('2')
+                {
+                    client_path.change_dir(target);
+                }
 
                 if let FtpCommand::Quit = command {
                     // Standard FTP behavior: once the backend's goodbye has been relayed, end

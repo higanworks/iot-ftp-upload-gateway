@@ -22,6 +22,63 @@ pub fn escape_control_chars(input: &str) -> Cow<'_, str> {
     Cow::Owned(escaped)
 }
 
+/// The working directory as the client sees it, reconstructed from the `CWD` commands the backend
+/// accepted. Used only to log a transfer's full client-side path; it is never forwarded anywhere.
+///
+/// The login directory is unknown to the gateway, so a path stays relative (no leading `/`) until
+/// the client sends an absolute `CWD`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ClientPath {
+    absolute: bool,
+    segments: Vec<String>,
+}
+
+impl ClientPath {
+    /// Applies a successful `CWD <target>`: an absolute target replaces the directory, a relative
+    /// one is appended. `.` is dropped and `..` pops a segment (or is kept when there is nothing
+    /// known to pop, e.g. right after login).
+    pub fn change_dir(&mut self, target: &str) {
+        if target.starts_with('/') {
+            self.absolute = true;
+            self.segments.clear();
+        }
+        Self::push_segments(self.absolute, &mut self.segments, target);
+    }
+
+    /// The full path of `name` (a `STOR` argument) as the client would spell it.
+    pub fn resolve(&self, name: &str) -> String {
+        let mut absolute = self.absolute;
+        let mut segments = self.segments.clone();
+        if name.starts_with('/') {
+            absolute = true;
+            segments.clear();
+        }
+        Self::push_segments(absolute, &mut segments, name);
+        let joined = segments.join("/");
+        if absolute {
+            format!("/{joined}")
+        } else {
+            joined
+        }
+    }
+
+    fn push_segments(absolute: bool, segments: &mut Vec<String>, path: &str) {
+        for part in path.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => match segments.last() {
+                    Some(last) if last != ".." => {
+                        segments.pop();
+                    }
+                    _ if absolute => {}
+                    _ => segments.push("..".to_string()),
+                },
+                other => segments.push(other.to_string()),
+            }
+        }
+    }
+}
+
 /// Returns true if `body` -- a command line already stripped of its trailing line terminator --
 /// still contains a CR or LF byte. `body` is what the control-line reader treated as a single
 /// FTP command; if a CR or LF survives inside it, the client smuggled a line break into what
@@ -99,6 +156,44 @@ impl FtpCommand {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn client_path_relative_cwd_then_file() {
+        let mut p = ClientPath::default();
+        assert_eq!(p.resolve("a.log"), "a.log");
+        p.change_dir("foo/bar");
+        p.change_dir("20261202");
+        assert_eq!(p.resolve("182139.log"), "foo/bar/20261202/182139.log");
+    }
+
+    #[test]
+    fn client_path_absolute_cwd_replaces() {
+        let mut p = ClientPath::default();
+        p.change_dir("x/y");
+        p.change_dir("/data/in");
+        assert_eq!(p.resolve("f"), "/data/in/f");
+        p.change_dir("..");
+        assert_eq!(p.resolve("f"), "/data/f");
+        p.change_dir("../../..");
+        assert_eq!(p.resolve("f"), "/f");
+    }
+
+    #[test]
+    fn client_path_dots_and_relative_parent() {
+        let mut p = ClientPath::default();
+        p.change_dir("..");
+        assert_eq!(p.resolve("f"), "../f");
+        p.change_dir("a/./b//c");
+        assert_eq!(p.resolve("f"), "../a/b/c/f");
+    }
+
+    #[test]
+    fn client_path_stor_argument_with_path() {
+        let mut p = ClientPath::default();
+        p.change_dir("logs");
+        assert_eq!(p.resolve("sub/f.log"), "logs/sub/f.log");
+        assert_eq!(p.resolve("/abs/f.log"), "/abs/f.log");
+    }
+
     use super::*;
 
     #[test]
