@@ -69,10 +69,11 @@ async fn accept_client_data(
 /// section 2: on an unreliable mobile network, connection loss is expected, not exceptional).
 /// Logs at INFO and ends the session immediately rather than propagating as an error.
 macro_rules! client_io {
-    ($expr:expr) => {
+    ($metrics:expr, $expr:expr) => {
         match $expr {
             Ok(value) => value,
             Err(err) => {
+                $metrics.client_disconnected();
                 tracing::info!(error = %err, "client disconnected");
                 return Ok(());
             }
@@ -315,7 +316,7 @@ pub async fn handle(
         };
     }
 
-    client_io!(client_conn.write_all(line.as_bytes()).await);
+    client_io!(metrics, client_conn.write_all(line.as_bytes()).await);
 
     loop {
         line.clear();
@@ -339,11 +340,13 @@ pub async fn handle(
                         break;
                     }
                     Err(err) => {
+                        metrics.client_disconnected();
                         tracing::info!(error = %err, "client disconnected");
                         return Ok(());
                     }
                 };
                 if bytes_read == 0 {
+                    metrics.client_disconnected();
                     tracing::info!("client disconnected");
                     break;
                 }
@@ -357,7 +360,7 @@ pub async fn handle(
                     tracing::warn!(
                         "rejected command line containing embedded CR/LF (possible command injection attempt)"
                     );
-                    client_io!(
+                    client_io!(metrics,
                         client_conn
                             .write_all(b"501 Syntax error in parameters or arguments\r\n")
                             .await
@@ -377,7 +380,7 @@ pub async fn handle(
                     // ...) is rejected here rather than relayed, keeping the Gateway's attack
                     // surface limited to what it actually implements.
                     tracing::warn!(command = %command.as_log_str(), "rejected unsupported command");
-                    client_io!(
+                    client_io!(metrics,
                         client_conn
                             .write_all(b"502 Command not implemented\r\n")
                             .await
@@ -403,12 +406,12 @@ pub async fn handle(
                             } else {
                                 reply::pasv_reply(passive_config.address, port)
                             };
-                            client_io!(client_conn.write_all(response.as_bytes()).await);
+                            client_io!(metrics, client_conn.write_all(response.as_bytes()).await);
                             active_pasv = Some(guard);
                         }
                         None => {
                             tracing::warn!("PASV port pool exhausted");
-                            client_io!(
+                            client_io!(metrics,
                                 client_conn
                                     .write_all(b"425 Can't open data connection\r\n")
                                     .await
@@ -558,7 +561,7 @@ pub async fn handle(
                                 .await;
                             break;
                         }
-                        client_io!(client_conn.write_all(backend_reply.as_bytes()).await);
+                        client_io!(metrics, client_conn.write_all(backend_reply.as_bytes()).await);
 
                         if backend_tls.is_some() && !backend_reply.starts_with('1') {
                             // The backend refused the transfer: its final reply was just
@@ -603,7 +606,7 @@ pub async fn handle(
                             }
                             // Handled like a relay failure: the backend's own completion reply
                             // (read below) is still relayed, keeping the control connection in sync.
-                            Err(err) => Err(err),
+                            Err(err) => Err(relay::RelayError::new(relay::Side::Backend, err)),
                         };
                         match relay_result {
                             Ok((bytes_uploaded, _)) => {
@@ -612,7 +615,13 @@ pub async fn handle(
                             }
                             Err(err) => {
                                 let duration_ms = upload_start.elapsed().as_millis() as u64;
-                                tracing::warn!(%filename_log, error = %err, duration_ms, "upload failed: data relay error");
+                                // `side` says which end the error came from: `client` is routine for
+                                // clients on the move (reset, went quiet); `backend` is ours to look at.
+                                match err.side {
+                                    relay::Side::Client => metrics.upload_data_error_client(),
+                                    relay::Side::Backend => metrics.upload_data_error_backend(),
+                                }
+                                tracing::warn!(%filename_log, side = err.side.as_str(), error = %err, duration_ms, "upload failed: data relay error");
                             }
                         }
                         tracing::info!(%filename_log, "data connection closed");
@@ -642,13 +651,13 @@ pub async fn handle(
                         } else {
                             tracing::warn!(%filename_log, reply = %completion_trimmed, duration_ms, "upload failed");
                         }
-                        client_io!(client_conn.write_all(completion.as_bytes()).await);
+                        client_io!(metrics, client_conn.write_all(completion.as_bytes()).await);
                         continue;
                     }
 
                     // Could not establish the data connection; let the client know and move on
                     // rather than forwarding STOR to a backend that never got its own PASV.
-                    client_io!(
+                    client_io!(metrics,
                         client_conn
                             .write_all(b"425 Can't open data connection\r\n")
                             .await
@@ -677,7 +686,7 @@ pub async fn handle(
                         .await;
                     break;
                 }
-                client_io!(client_conn.write_all(backend_reply.as_bytes()).await);
+                client_io!(metrics, client_conn.write_all(backend_reply.as_bytes()).await);
 
                 // Only a CWD the backend accepted moves the logged directory.
                 if let FtpCommand::Cwd(target) = &command

@@ -776,6 +776,8 @@ curl http://127.0.0.1:9273/metrics
 | `ftp_gateway_data_connections_rejected_total` | counter | Client data connections closed for coming from a different IP than the control connection |
 | `ftp_gateway_backend_timeouts_total` | counter | Timeouts waiting on, or connecting to, a Backend |
 | `ftp_gateway_session_idle_timeouts_total` | counter | Control sessions closed for being idle too long |
+| `ftp_gateway_client_disconnects_total` | counter | Control sessions ended by the client going away (closed without `QUIT`, or an I/O error on its connection) — routine for clients on the move |
+| `ftp_gateway_upload_data_errors_total{side="client"\|"backend"}` | counter | Data relay failures during a `STOR`, by the end the error came from (reset, write failure, or going quiet past the data idle timeout). `client` is expected for vehicles; `backend` is worth alarming on |
 
 With [source rotation](#backend-source-rotation) on, there are also per-source-address series,
 which show whether a source has reached the backend's concurrency limit

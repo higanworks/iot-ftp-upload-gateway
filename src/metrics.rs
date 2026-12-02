@@ -23,6 +23,9 @@ pub struct Metrics {
     data_connections_rejected_total: AtomicU64,
     backend_timeouts_total: AtomicU64,
     session_idle_timeouts_total: AtomicU64,
+    client_disconnects_total: AtomicU64,
+    upload_data_errors_client_total: AtomicU64,
+    upload_data_errors_backend_total: AtomicU64,
 }
 
 impl Metrics {
@@ -41,6 +44,9 @@ impl Metrics {
             data_connections_rejected_total: AtomicU64::new(0),
             backend_timeouts_total: AtomicU64::new(0),
             session_idle_timeouts_total: AtomicU64::new(0),
+            client_disconnects_total: AtomicU64::new(0),
+            upload_data_errors_client_total: AtomicU64::new(0),
+            upload_data_errors_backend_total: AtomicU64::new(0),
         })
     }
 
@@ -115,6 +121,24 @@ impl Metrics {
     /// A control session reached its idle timeout and was closed.
     pub fn session_idle_timed_out(&self) {
         saturating_add(&self.session_idle_timeouts_total, 1);
+    }
+
+    /// A control session ended because the client went away (it closed the connection without
+    /// `QUIT`, or reading from / writing to it failed). Routine for clients on the move.
+    pub fn client_disconnected(&self) {
+        saturating_add(&self.client_disconnects_total, 1);
+    }
+
+    /// A transfer's data relay failed because of the client end (it reset the connection, or went
+    /// quiet past the data idle timeout).
+    pub fn upload_data_error_client(&self) {
+        saturating_add(&self.upload_data_errors_client_total, 1);
+    }
+
+    /// A transfer's data relay failed because of the Backend end (including a failed data
+    /// connection to it).
+    pub fn upload_data_error_backend(&self) {
+        saturating_add(&self.upload_data_errors_backend_total, 1);
     }
 
     /// Call with any I/O error talking to the Backend; counts it if it was a timeout.
@@ -192,7 +216,14 @@ impl Metrics {
              ftp_gateway_backend_timeouts_total {backend_timeouts_total}\n\
              # HELP ftp_gateway_session_idle_timeouts_total Total control sessions closed for being idle too long.\n\
              # TYPE ftp_gateway_session_idle_timeouts_total counter\n\
-             ftp_gateway_session_idle_timeouts_total {session_idle_timeouts_total}\n",
+             ftp_gateway_session_idle_timeouts_total {session_idle_timeouts_total}\n\
+             # HELP ftp_gateway_client_disconnects_total Total control sessions ended by the client going away (closed without QUIT, or an I/O error on its connection).\n\
+             # TYPE ftp_gateway_client_disconnects_total counter\n\
+             ftp_gateway_client_disconnects_total {client_disconnects_total}\n\
+             # HELP ftp_gateway_upload_data_errors_total Total data relay failures during a STOR transfer, by the end the error came from.\n\
+             # TYPE ftp_gateway_upload_data_errors_total counter\n\
+             ftp_gateway_upload_data_errors_total{{side=\"client\"}} {upload_data_errors_client_total}\n\
+             ftp_gateway_upload_data_errors_total{{side=\"backend\"}} {upload_data_errors_backend_total}\n",
             sessions_active = self.sessions_active.load(Ordering::Relaxed),
             uploads_active = self.uploads_active.load(Ordering::Relaxed),
             sessions_total = self.sessions_total.load(Ordering::Relaxed),
@@ -209,6 +240,12 @@ impl Metrics {
                 self.data_connections_rejected_total.load(Ordering::Relaxed),
             backend_timeouts_total = self.backend_timeouts_total.load(Ordering::Relaxed),
             session_idle_timeouts_total = self.session_idle_timeouts_total.load(Ordering::Relaxed),
+            client_disconnects_total = self.client_disconnects_total.load(Ordering::Relaxed),
+            upload_data_errors_client_total =
+                self.upload_data_errors_client_total.load(Ordering::Relaxed),
+            upload_data_errors_backend_total = self
+                .upload_data_errors_backend_total
+                .load(Ordering::Relaxed),
         )
     }
 }
@@ -548,6 +585,9 @@ mod tests {
             &metrics.data_connections_rejected_total,
             &metrics.backend_timeouts_total,
             &metrics.session_idle_timeouts_total,
+            &metrics.client_disconnects_total,
+            &metrics.upload_data_errors_client_total,
+            &metrics.upload_data_errors_backend_total,
         ] {
             counter.store(u64::MAX, Ordering::Relaxed);
         }
@@ -558,6 +598,9 @@ mod tests {
         metrics.backend_data_connection_failed();
         metrics.data_connection_rejected();
         metrics.session_idle_timed_out();
+        metrics.client_disconnected();
+        metrics.upload_data_error_client();
+        metrics.upload_data_error_backend();
         metrics.observe_backend_io_error(&io::Error::from(io::ErrorKind::TimedOut));
 
         for name in [
@@ -634,6 +677,22 @@ mod tests {
     fn label_values_are_escaped() {
         assert_eq!(escape_label_value("plain:21"), "plain:21");
         assert_eq!(escape_label_value("a\"b\\c\nd"), "a\\\"b\\\\c\\nd");
+    }
+
+    #[test]
+    fn client_disconnects_and_upload_data_errors_are_counted_by_side() {
+        let metrics = Metrics::new();
+        metrics.client_disconnected();
+        metrics.client_disconnected();
+        metrics.upload_data_error_client();
+        metrics.upload_data_error_client();
+        metrics.upload_data_error_client();
+        metrics.upload_data_error_backend();
+
+        let rendered = metrics.render(0, 0, None);
+        assert!(rendered.contains("ftp_gateway_client_disconnects_total 2\n"));
+        assert!(rendered.contains("ftp_gateway_upload_data_errors_total{side=\"client\"} 3\n"));
+        assert!(rendered.contains("ftp_gateway_upload_data_errors_total{side=\"backend\"} 1\n"));
     }
 
     #[test]

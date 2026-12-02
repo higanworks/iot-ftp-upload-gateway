@@ -40,7 +40,7 @@ README's [Metrics](../README.md#metrics) for the list, including the upload outc
 - **Counters are cumulative.** `*_total` values are the gateway's running totals, published as
   they are, not per-interval deltas. Graph or alarm on them with metric math such as `RATE(m1)`.
 - **Mind the cost.** Each distinct metric name plus dimension combination is a separate custom
-  metric, billed as one. The plain series are 15 per `--dimension` set; with source rotation on,
+  metric, billed as one. The plain series are 18 per `--dimension` set (16 unlabeled, plus `upload_data_errors_total` once per `side`); with source rotation on,
   add one `unhealthy` per source and four per (backend, source) — three sources and one backend
   is 3 + 12 = 15 more. The script publishes everything it scrapes; it is a sample, so trim
   `to_metric_data` if you only want some of it.
@@ -49,7 +49,13 @@ README's [Metrics](../README.md#metrics) for the list, including the upload outc
 - Lines the script cannot use (malformed, `NaN`/`Inf`) are skipped rather than sent, since
   CloudWatch rejects a whole call if one data point in it is invalid.
 
-Alarms worth having: `RATE(ftp_gateway_uploads_failed_total)` above zero,
+Clients that move (vehicles) drop out of coverage routinely, so `ftp_gateway_client_disconnects_total`
+and `ftp_gateway_upload_data_errors_total{side="client"}` are expected to be nonzero and are better
+graphed than alarmed on. `side="backend"` is the one to alarm on.
+
+Alarms worth having: `RATE(ftp_gateway_uploads_failed_total)` above zero (this also counts client-side aborts; see
+`side` above to tell them apart),
+`RATE(ftp_gateway_upload_data_errors_total)` with `side=backend` above zero,
 `RATE(ftp_gateway_backend_pasv_failures_total)` or `..._backend_timeouts_total` above zero (the
 backend is struggling), `RATE(ftp_gateway_backend_source_slot_timeouts_total)` above zero (a source
 address has hit the backend's concurrency limit — add source addresses),

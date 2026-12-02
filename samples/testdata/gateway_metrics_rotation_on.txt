@@ -43,6 +43,13 @@ ftp_gateway_backend_timeouts_total 0
 # HELP ftp_gateway_session_idle_timeouts_total Total control sessions closed for being idle too long.
 # TYPE ftp_gateway_session_idle_timeouts_total counter
 ftp_gateway_session_idle_timeouts_total 0
+# HELP ftp_gateway_client_disconnects_total Total control sessions ended by the client going away (closed without QUIT, or an I/O error on its connection).
+# TYPE ftp_gateway_client_disconnects_total counter
+ftp_gateway_client_disconnects_total 0
+# HELP ftp_gateway_upload_data_errors_total Total data relay failures during a STOR transfer, by the end the error came from.
+# TYPE ftp_gateway_upload_data_errors_total counter
+ftp_gateway_upload_data_errors_total{side="client"} 0
+ftp_gateway_upload_data_errors_total{side="backend"} 0
 # HELP ftp_gateway_backend_source_unhealthy 1 if the source address is currently left out of the rotation after failing to connect.
 # TYPE ftp_gateway_backend_source_unhealthy gauge
 ftp_gateway_backend_source_unhealthy{source="127.0.0.1"} 0

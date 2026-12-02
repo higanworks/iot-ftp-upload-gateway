@@ -10,6 +10,16 @@ original SemVer scheme, before this switch; every version from `v2026.9.0` onwar
 
 ## [Unreleased]
 
+### Added
+
+- The `upload failed: data relay error` log line now carries `side=client|backend`, the end of
+  the transfer the error came from (a client that reset the connection or went quiet, versus a
+  backend write failure). It stays at WARN.
+- New metrics: `ftp_gateway_client_disconnects_total` (control sessions ended by the client
+  going away) and `ftp_gateway_upload_data_errors_total{side="client"|"backend"}`. The
+  [CloudWatch sample](samples/cloudwatch_metrics.py) publishes both, and its README says which to
+  alarm on.
+
 ## [2026.12.1] - 2026-12-02
 
 ### Changed
