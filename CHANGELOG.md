@@ -10,6 +10,8 @@ original SemVer scheme, before this switch; every version from `v2026.9.0` onwar
 
 ## [Unreleased]
 
+## [2026.12.2] - 2026-12-02
+
 ### Added
 
 - The `upload failed: data relay error` log line now carries `side=client|backend`, the end of
