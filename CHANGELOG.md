@@ -10,6 +10,8 @@ original SemVer scheme, before this switch; every version from `v2026.9.0` onwar
 
 ## [Unreleased]
 
+## [2026.12.1] - 2026-12-02
+
 ### Changed
 
 - The `filename_log` field on upload log lines now carries the file's full path as the client
