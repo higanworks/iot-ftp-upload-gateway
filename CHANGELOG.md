@@ -10,6 +10,13 @@ original SemVer scheme, before this switch; every version from `v2026.9.0` onwar
 
 ## [Unreleased]
 
+### Changed
+
+- JSON logs (`GATEWAY_LOG_FORMAT=json`) no longer carry the `spans` array. The gateway has one,
+  never-nested `session` span, so `spans` only repeated `span` on every line. Read the session's
+  fields (`session_id`, `client_ip`, `source_ip`, ...) from `span`; any query or metric filter
+  that used `spans` needs to switch to it. Text-format logs are unchanged.
+
 ## [2026.12.2] - 2026-12-02
 
 ### Added

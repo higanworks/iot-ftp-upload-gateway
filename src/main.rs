@@ -16,12 +16,19 @@ struct Cli {
 /// at all): `GATEWAY_LOG_FORMAT=json` switches to structured JSON output, one object per line,
 /// suited to log processors like CloudWatch Logs Insights that parse JSON fields directly.
 /// Anything else (including unset) keeps the default human-readable text format.
+///
+/// The JSON output carries `span` (the session the line belongs to) but not `spans`: the gateway
+/// has a single, never-nested `session` span, so the list would only repeat `span` on every line.
 fn init_tracing() {
     let json_format =
         std::env::var("GATEWAY_LOG_FORMAT").is_ok_and(|value| value.eq_ignore_ascii_case("json"));
 
     if json_format {
-        tracing_subscriber::fmt().json().flatten_event(true).init();
+        tracing_subscriber::fmt()
+            .json()
+            .flatten_event(true)
+            .with_span_list(false)
+            .init();
     } else {
         tracing_subscriber::fmt::init();
     }
