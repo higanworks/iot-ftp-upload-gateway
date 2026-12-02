@@ -10,6 +10,13 @@ original SemVer scheme, before this switch; every version from `v2026.9.0` onwar
 
 ## [Unreleased]
 
+### Changed
+
+- The `filename_log` field on upload log lines now carries the file's full path as the client
+  sees it (e.g. `foo/bar/20261202/182139.log`) instead of just the `STOR`
+  argument. The gateway tracks the working directory from the `CWD` commands the backend
+  accepted; a path stays relative (no leading `/`) unless the client used an absolute `CWD`.
+
 ## [2026.12.0] - 2026-12-01
 
 ### Changed
