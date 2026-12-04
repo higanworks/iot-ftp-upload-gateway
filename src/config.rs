@@ -317,7 +317,7 @@ impl Default for TimeoutConfig {
             connection_timeout_secs: 10,
             idle_timeout_secs: 300,
             command_timeout_secs: 30,
-            data_idle_timeout_secs: 60,
+            data_idle_timeout_secs: 300,
             shutdown_timeout_secs: 30,
         }
     }
@@ -834,6 +834,11 @@ mod tests {
         assert_eq!(config.timeouts.shutdown_timeout_secs, 90);
         // Other timeouts keep their defaults when only this one is given.
         assert_eq!(config.timeouts.idle_timeout_secs, 300);
+    }
+
+    #[test]
+    fn data_idle_timeout_defaults_to_300_secs() {
+        assert_eq!(Config::default().timeouts.data_idle_timeout_secs, 300);
     }
 
     #[test]

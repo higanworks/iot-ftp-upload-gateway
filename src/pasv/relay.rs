@@ -216,10 +216,12 @@ pub async fn open_backend_data_connection(
 /// data connection until either side closes. The data connection is treated as an opaque
 /// byte stream; its contents are never interpreted as FTP protocol.
 ///
-/// `idle_timeout` bounds inactivity, not total transfer time: the timer resets on every byte
-/// moved in either direction, so a slow-but-active upload (e.g. over a mobile network) is never
-/// cut off, but a connection that goes completely silent is detected and cleaned up rather than
-/// held open forever.
+/// `idle_timeout` bounds inactivity, not total transfer time, so a slow-but-active upload (e.g.
+/// over a mobile network) is never cut off, but a connection that goes completely silent is
+/// detected and cleaned up rather than held open forever. While the client is still uploading,
+/// the backend has nothing to send, so its silence alone does not count: the backend-to-client
+/// direction starts its idle timer only once the upload direction has finished. Writes that stop
+/// making progress are bounded by the same timeout.
 pub async fn relay_bidirectional(
     client_data: &mut TcpStream,
     backend_data: &mut BackendStream,
@@ -229,23 +231,35 @@ pub async fn relay_bidirectional(
     // A TLS stream can't be `split()` by reference like a TcpStream; `tokio::io::split` works
     // for both variants of `BackendStream`.
     let (mut backend_read, mut backend_write) = tokio::io::split(backend_data);
+    let (upload_done, upload_finished) = tokio::sync::oneshot::channel::<()>();
 
-    tokio::try_join!(
-        copy_with_idle_timeout(
+    let upload = async {
+        let total = copy_with_idle_timeout(
             &mut client_read,
             &mut backend_write,
             idle_timeout,
             Side::Client,
-            Side::Backend
-        ),
-        copy_with_idle_timeout(
-            &mut backend_read,
-            &mut client_write,
-            idle_timeout,
             Side::Backend,
-            Side::Client
-        ),
-    )
+            std::future::ready(()),
+        )
+        .await?;
+        // The receiver is gone if the other direction already reached EOF; nothing to arm then.
+        let _ = upload_done.send(());
+        Ok(total)
+    };
+    let download = copy_with_idle_timeout(
+        &mut backend_read,
+        &mut client_write,
+        idle_timeout,
+        Side::Backend,
+        Side::Client,
+        // An upload that fails drops the sender, but `try_join!` cancels this direction then.
+        async {
+            let _ = upload_finished.await;
+        },
+    );
+
+    tokio::try_join!(upload, download)
 }
 
 /// Which end of a relayed data transfer an error came from. A vehicle driving out of coverage
@@ -299,35 +313,43 @@ const RELAY_BUFFER_BYTES: usize = 65536;
 
 /// Copies from `reader` to `writer` until EOF, shutting down `writer` when the source is
 /// exhausted (preserving TCP half-close: the other direction of the pair keeps running
-/// independently). Returns a `TimedOut` error if no byte is read within `idle_timeout`.
+/// independently). Returns a `TimedOut` error if, once `arm_read_timeout` has resolved, no byte
+/// is read within `idle_timeout`, or if writing (or shutting down) makes no progress for that
+/// long.
 ///
 /// Errors are attributed to `reader_side` when reading (or going quiet) failed and to
-/// `writer_side` when writing or shutting down failed.
+/// `writer_side` when writing or shutting down failed or stalled.
 ///
 /// A TLS peer that drops the TCP connection without `close_notify` surfaces as `UnexpectedEof`
 /// on read; that is treated as a plain end-of-stream rather than a failure. Both directions of
 /// this relay are guarded by the application-level reply on the control connection, not by TLS
 /// truncation detection, so this loses nothing -- and many FTP servers close that way.
 ///
-/// The idle timer is a single `Sleep` reset on every read rather than a fresh
-/// `tokio::time::timeout` per call: re-wrapping every read would register and cancel a new
-/// timer-wheel entry for every `RELAY_BUFFER_BYTES` chunk moved, for the whole duration of every
-/// transfer -- the hottest loop in the gateway.
-async fn copy_with_idle_timeout<R, W>(
+/// The idle timer is a single `Sleep` that gets reset rather than a fresh
+/// `tokio::time::timeout` per call: re-wrapping every read and write would register and cancel a
+/// new timer-wheel entry for every `RELAY_BUFFER_BYTES` chunk moved, for the whole duration of
+/// every transfer -- the hottest loop in the gateway.
+async fn copy_with_idle_timeout<R, W, A>(
     reader: &mut R,
     writer: &mut W,
     idle_timeout: Duration,
     reader_side: Side,
     writer_side: Side,
+    arm_read_timeout: A,
 ) -> Result<u64, RelayError>
 where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
+    A: Future<Output = ()>,
 {
-    let mut buf = [0u8; RELAY_BUFFER_BYTES];
+    // On the heap: held inline, two of these would be part of every session task's future (and
+    // large enough to overflow a thread's stack in unoptimized builds).
+    let mut buf = vec![0u8; RELAY_BUFFER_BYTES];
     let mut total = 0u64;
+    let mut read_timeout_armed = false;
     let sleep = tokio::time::sleep(idle_timeout);
     tokio::pin!(sleep);
+    tokio::pin!(arm_read_timeout);
     loop {
         tokio::select! {
             biased;
@@ -339,28 +361,57 @@ where
                     Err(err) => return Err(RelayError::new(reader_side, err)),
                 };
                 if read == 0 {
-                    writer
-                        .shutdown()
-                        .await
-                        .map_err(|err| RelayError::new(writer_side, err))?;
+                    sleep.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
+                    tokio::select! {
+                        biased;
+                        result = writer.shutdown() => {
+                            result.map_err(|err| RelayError::new(writer_side, err))?;
+                        }
+                        _ = &mut sleep => return Err(idle_timed_out(writer_side)),
+                    }
                     return Ok(total);
                 }
-                writer
-                    .write_all(&buf[..read])
-                    .await
-                    .map_err(|err| RelayError::new(writer_side, err))?;
+                // Written piece by piece so that the timeout measures lack of progress, not how
+                // long a whole chunk takes on a slow link.
+                let mut pending = &buf[..read];
+                while !pending.is_empty() {
+                    sleep.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
+                    tokio::select! {
+                        biased;
+                        result = writer.write(pending) => {
+                            let written = result.map_err(|err| RelayError::new(writer_side, err))?;
+                            if written == 0 {
+                                return Err(RelayError::new(
+                                    writer_side,
+                                    io::ErrorKind::WriteZero.into(),
+                                ));
+                            }
+                            pending = &pending[written..];
+                        }
+                        _ = &mut sleep => return Err(idle_timed_out(writer_side)),
+                    }
+                }
                 total += read as u64;
                 sleep.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
             }
 
-            _ = &mut sleep => {
-                return Err(RelayError::new(
-                    reader_side,
-                    io::Error::new(io::ErrorKind::TimedOut, "data connection idle timeout"),
-                ));
+            _ = &mut arm_read_timeout, if !read_timeout_armed => {
+                read_timeout_armed = true;
+                sleep.as_mut().reset(tokio::time::Instant::now() + idle_timeout);
+            }
+
+            _ = &mut sleep, if read_timeout_armed => {
+                return Err(idle_timed_out(reader_side));
             }
         }
     }
+}
+
+fn idle_timed_out(side: Side) -> RelayError {
+    RelayError::new(
+        side,
+        io::Error::new(io::ErrorKind::TimedOut, "data connection idle timeout"),
+    )
 }
 
 #[cfg(test)]
@@ -788,6 +839,91 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        // Mid-upload, it is the client that is expected to be sending.
+        assert_eq!(err.side, Side::Client);
+    }
+
+    /// An upload only moves bytes one way: the backend stays silent on the data connection the
+    /// whole time, which must not count as idleness while the client is still sending.
+    #[tokio::test]
+    async fn a_slow_upload_longer_than_the_idle_timeout_is_not_cut_off() {
+        let (mut client_data, mut client_side_b) = tcp_pair().await;
+        let (backend_stream, mut backend_side_b) = tcp_pair().await;
+        let mut backend_data = BackendStream::Plain(backend_stream);
+
+        let relay_task = tokio::spawn(async move {
+            relay_bidirectional(
+                &mut client_data,
+                &mut backend_data,
+                Duration::from_millis(300),
+            )
+            .await
+        });
+        let backend_task = tokio::spawn(async move {
+            let mut received = Vec::new();
+            backend_side_b.read_to_end(&mut received).await.unwrap();
+            received.len()
+        });
+
+        // 20 chunks, 50ms apart: about 1s in total, never quiet for anywhere near 300ms. Write
+        // errors are ignored so that a failure is reported by the relay's own result below.
+        for _ in 0..20 {
+            let _ = client_side_b.write_all(b"x").await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = client_side_b.shutdown().await;
+
+        let (uploaded, _) = relay_task.await.unwrap().expect("upload was cut off");
+        assert_eq!(uploaded, 20);
+        assert_eq!(backend_task.await.unwrap(), 20);
+    }
+
+    #[tokio::test]
+    async fn a_backend_that_stops_receiving_is_blamed_on_the_backend() {
+        let (mut client_data, mut client_side_b) = tcp_pair().await;
+        let (backend_stream, _backend_side_b) = tcp_pair().await;
+        let mut backend_data = BackendStream::Plain(backend_stream);
+
+        // Far more than the socket buffers can absorb, so the relay's write stalls.
+        let sender = tokio::spawn(async move {
+            let chunk = vec![0u8; RELAY_BUFFER_BYTES];
+            while client_side_b.write_all(&chunk).await.is_ok() {}
+        });
+
+        let err = tokio::time::timeout(
+            Duration::from_secs(30),
+            relay_bidirectional(
+                &mut client_data,
+                &mut backend_data,
+                Duration::from_millis(300),
+            ),
+        )
+        .await
+        .expect("a stalled write was never detected")
+        .unwrap_err();
+        assert_eq!(err.side, Side::Backend);
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        sender.abort();
+    }
+
+    #[tokio::test]
+    async fn a_backend_that_never_closes_after_the_upload_is_blamed_on_the_backend() {
+        let (mut client_data, mut client_side_b) = tcp_pair().await;
+        let (backend_stream, _backend_side_b) = tcp_pair().await;
+        let mut backend_data = BackendStream::Plain(backend_stream);
+
+        client_side_b.write_all(b"whole file").await.unwrap();
+        client_side_b.shutdown().await.unwrap();
+
+        let err = relay_bidirectional(
+            &mut client_data,
+            &mut backend_data,
+            Duration::from_millis(300),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.side, Side::Backend);
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     }
 
     /// Both ends connected, the client then dropping the data connection abruptly (RST) mid-way.
@@ -836,6 +972,7 @@ mod tests {
             Duration::from_millis(50),
             Side::Backend,
             Side::Client,
+            std::future::ready(()),
         )
         .await
         .unwrap_err();

@@ -10,6 +10,23 @@ original SemVer scheme, before this switch; every version from `v2026.9.0` onwar
 
 ## [Unreleased]
 
+### Changed
+
+- The default of `timeouts.data_idle_timeout_secs` is now 300 (was 60), so that devices on mobile
+  networks can sit out a longer loss of coverage mid-upload. A data connection that has really
+  died also holds its PASV port and connection slots that much longer; set it back to 60 if that
+  matters more. Deployments that set the value explicitly are unaffected.
+
+### Fixed
+
+- Uploads lasting longer than `timeouts.data_idle_timeout_secs` (then 60 by default) were cut off even
+  while data was still flowing, logged as `data connection idle timeout` with `side=backend`: the
+  backend-to-client direction, which is naturally silent during a `STOR`, had its own idle timer.
+  That timer now starts only after the upload direction finishes. A client that goes quiet
+  mid-upload is reported as `side=client`, and a backend that stops receiving, or never closes
+  after the upload, as `side=backend`. If you raised the timeout to work around this, you can
+  drop that setting.
+
 ## [2026.12.3] - 2026-12-02
 
 ### Changed

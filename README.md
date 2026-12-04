@@ -167,7 +167,7 @@ config file and overridden per-environment via env vars.
 | Backend connect timeout (secs) | `timeouts.connection_timeout_secs` | `GATEWAY_CONNECTION_TIMEOUT_SECS` | `10` |
 | Control connection idle timeout (secs) | `timeouts.idle_timeout_secs` | `GATEWAY_IDLE_TIMEOUT_SECS` | `300` |
 | Backend command response timeout (secs) | `timeouts.command_timeout_secs` | `GATEWAY_COMMAND_TIMEOUT_SECS` | `30` |
-| Data connection idle timeout (secs) | `timeouts.data_idle_timeout_secs` | `GATEWAY_DATA_IDLE_TIMEOUT_SECS` | `60` |
+| Data connection idle timeout (secs) | `timeouts.data_idle_timeout_secs` | `GATEWAY_DATA_IDLE_TIMEOUT_SECS` | `300` |
 | Shutdown drain timeout (secs) | `timeouts.shutdown_timeout_secs` | `GATEWAY_SHUTDOWN_TIMEOUT_SECS` | `30` |
 | Max control-line length (bytes) | `limits.max_command_line_bytes` | `GATEWAY_MAX_COMMAND_LINE_BYTES` | `4096` |
 | Max concurrent connections per client IP | `limits.max_connections_per_ip` | `GATEWAY_MAX_CONNECTIONS_PER_IP` | `10` (`0` disables) |
@@ -230,8 +230,9 @@ to the port cannot keep the real client out. Two deployments need care:
 Backends are selected round-robin per session; a session's control connection and any PASV
 data connections always stay on the same backend for the lifetime of that session.
 
-`data_idle_timeout_secs` is inactivity-based, not a cap on total transfer time: the timer
-resets on every byte moved in either direction during a `STOR`. This matters for IoT devices on
+`data_idle_timeout_secs` is inactivity-based, not a cap on total transfer time: during a `STOR`
+the timer resets on every byte moved, and the backend sending nothing while the client is still
+uploading does not count as idle. This matters for IoT devices on
 mobile networks, which can have long stretches of low throughput without the connection actually
 being dead — a slow-but-active upload is never cut off, but a connection that goes completely
 silent is detected and cleaned up rather than held open (and its PASV port leaked) forever.
