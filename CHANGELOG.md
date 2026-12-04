@@ -10,6 +10,8 @@ original SemVer scheme, before this switch; every version from `v2026.9.0` onwar
 
 ## [Unreleased]
 
+## [2026.12.4] - 2026-12-04
+
 ### Changed
 
 - The default of `timeouts.data_idle_timeout_secs` is now 300 (was 60), so that devices on mobile
